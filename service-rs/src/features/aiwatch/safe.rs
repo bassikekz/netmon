@@ -191,11 +191,13 @@ pub fn read_ex(b: &Base, path: &Path, limit: u64) -> Option<(Vec<u8>, Info)> {
 pub fn read_ex(b: &Base, path: &Path, limit: u64) -> Option<(Vec<u8>, Info)> {
     use std::io::Read;
     let parts = b.parts(path)?;
-    if parts.is_empty() || !path_ok(b, path) {
+    // папки — от корня до родителя (path_ok требует, чтобы каждое звено было каталогом,
+    // поэтому сам файл в неё не передаём); сам файл — обычный, не ссылка
+    if parts.is_empty() || !path_ok(b, path.parent()?) {
         return None;
     }
     let md = std::fs::symlink_metadata(path).ok()?;
-    if !md.is_file() || md.len() == 0 || md.len() > limit {
+    if md.file_type().is_symlink() || !md.is_file() || md.len() == 0 || md.len() > limit {
         return None;
     }
     let f = std::fs::File::open(path).ok()?;
