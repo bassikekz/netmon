@@ -372,7 +372,7 @@ impl Core {
 
 // ------------------------------------------------------------ curl | sh
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn stat_ppid(pid: u32) -> Option<u32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
