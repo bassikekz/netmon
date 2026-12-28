@@ -639,20 +639,44 @@ mod tests {
 
     #[test]
     fn finds_pipe_writer() {
-        // sh -c 'sleep 3 | sleep 3': второй sleep читает канал первого, оба — дети sh
-        let mut ch = std::process::Command::new("sh").args(["-c", "sleep 3 | sleep 3"]).spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        let sh = ch.id();
-        let kids: Vec<u32> = std::fs::read_dir("/proc").unwrap().flatten()
-            .filter_map(|d| d.file_name().to_str().and_then(|s| s.parse().ok()))
-            .filter(|p: &u32| stat_ppid(*p) == Some(sh)).collect();
-        let reader = kids.iter().copied().find(|p| std::fs::read_link(format!("/proc/{p}/fd/0"))
-            .is_ok_and(|l| l.to_string_lossy().starts_with("pipe:"))).unwrap();
+        // sh -c 'sleep 30 | sleep 30': второй sleep читает канал первого, оба — дети sh
+        struct Kill(std::process::Child);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let sh = self.0.id();
+                // сначала дети sh (sleep), потом сам sh
+                if let Ok(rd) = std::fs::read_dir("/proc") {
+                    for p in rd.flatten().filter_map(|d| d.file_name().to_str().and_then(|s| s.parse::<u32>().ok())) {
+                        if stat_ppid(p) == Some(sh) {
+                            let _ = std::process::Command::new("kill").arg(p.to_string()).status();
+                        }
+                    }
+                }
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let ch = Kill(std::process::Command::new("sh").args(["-c", "sleep 30 | sleep 30"]).spawn().unwrap());
+        let sh = ch.0.id();
+        // на медленных машинах (CI) процессы появляются не сразу — ждём до 5 с
+        let mut reader = None;
+        for _ in 0..100 {
+            let kids: Vec<u32> = std::fs::read_dir("/proc").unwrap().flatten()
+                .filter_map(|d| d.file_name().to_str().and_then(|s| s.parse().ok()))
+                .filter(|p: &u32| stat_ppid(*p) == Some(sh)).collect();
+            let sleeping = kids.iter().filter(|p| std::fs::read_link(format!("/proc/{p}/exe"))
+                .is_ok_and(|l| installs::base(&l.to_string_lossy()) == "sleep")).count();
+            reader = kids.iter().copied().find(|p| std::fs::read_link(format!("/proc/{p}/fd/0"))
+                .is_ok_and(|l| l.to_string_lossy().starts_with("pipe:")));
+            if sleeping == 2 && reader.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let reader = reader.expect("не дождался sleep, читающего канал");
         let fd0 = std::fs::read_link(format!("/proc/{reader}/fd/0")).unwrap().to_string_lossy().into_owned();
         let w = pipe_writer(reader, &fd0, &[sh], |a| installs::base(a) == "sleep").unwrap();
-        assert_eq!(w, vec!["sleep".to_string(), "3".to_string()]);
+        assert_eq!(w, vec!["sleep".to_string(), "30".to_string()]);
         assert!(pipe_writer(reader, &fd0, &[sh], |a| installs::base(a) == "curl").is_none());
-        let _ = ch.kill();
-        let _ = ch.wait();
     }
 }
