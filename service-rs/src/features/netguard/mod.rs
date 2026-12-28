@@ -671,7 +671,9 @@ mod tests {
                 let _ = self.0.wait();
             }
         }
-        let ch = Kill(std::process::Command::new("sh").args(["-c", "sleep 30 | sleep 30"]).spawn().unwrap());
+        let ch = Kill(std::process::Command::new("sh").args(["-c", "sleep 30 | sleep 30"])
+            // в CI stdin тестов — тоже канал: без null первый sleep унаследовал бы его
+            .stdin(std::process::Stdio::null()).spawn().unwrap());
         let sh = ch.0.id();
         // на медленных машинах (CI) процессы появляются не сразу — ждём до 5 с
         let mut reader = None;
@@ -681,8 +683,12 @@ mod tests {
                 .filter(|p: &u32| stat_ppid(*p) == Some(sh)).collect();
             let sleeping = kids.iter().filter(|p| std::fs::read_link(format!("/proc/{p}/exe"))
                 .is_ok_and(|l| installs::base(&l.to_string_lossy()) == "sleep")).count();
-            reader = kids.iter().copied().find(|p| std::fs::read_link(format!("/proc/{p}/fd/0"))
-                .is_ok_and(|l| l.to_string_lossy().starts_with("pipe:")));
+            // читатель — тот, чей fd 0 — канал, в который пишет fd 1 соседа
+            let link = |p: u32, fd: u32| std::fs::read_link(format!("/proc/{p}/fd/{fd}")).map(|l| l.to_string_lossy().into_owned()).unwrap_or_default();
+            reader = kids.iter().copied().find(|&p| {
+                let l = link(p, 0);
+                l.starts_with("pipe:") && kids.iter().any(|&q| q != p && link(q, 1) == l)
+            });
             if sleeping == 2 && reader.is_some() {
                 break;
             }

@@ -268,6 +268,7 @@ pub(crate) fn run_cmd(cmd: &mut std::process::Command, timeout: std::time::Durat
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
     use super::*;
 
     #[cfg(unix)]

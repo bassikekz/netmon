@@ -360,6 +360,7 @@ mod tests {
         Arc::new(Engine::new(d.clone(), d.join("profile.yaml"), None).unwrap())
     }
 
+    #[cfg(unix)]
     fn v4(payload: &[u8]) -> Vec<u8> {
         let total = 40 + payload.len();
         let mut p = vec![0x45, 0, (total >> 8) as u8, total as u8, 0, 0, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 2, 93, 184, 216, 34];
