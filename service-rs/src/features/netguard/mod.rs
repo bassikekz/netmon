@@ -397,18 +397,33 @@ fn remember_downloader(ppid: u32, args: &[String]) {
     r.push((ppid, t, args.to_vec()));
 }
 
-/// Дети процесса (/proc/PID/task/*/children) — вместо обхода всего /proc.
+/// Дети процесса: быстро — /proc/PID/task/*/children; в ядрах без CONFIG_PROC_CHILDREN
+/// (этого файла нет) — обход /proc по PPID.
 #[cfg(target_os = "linux")]
 fn children_of(pid: u32) -> Vec<u32> {
     let mut out = Vec::new();
+    let mut have_file = false;
     for t in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
-        let c = std::fs::read_to_string(t.path().join("children")).unwrap_or_default();
+        let Ok(c) = std::fs::read_to_string(t.path().join("children")) else { continue };
+        have_file = true;
         out.extend(c.split_whitespace().filter_map(|x| x.parse::<u32>().ok()));
         if out.len() > 4096 {
-            break;
+            return out;
         }
     }
+    if !have_file {
+        out = children_scan(pid);
+    }
     out
+}
+
+#[cfg(target_os = "linux")]
+fn children_scan(pid: u32) -> Vec<u32> {
+    std::fs::read_dir("/proc").into_iter().flatten().flatten()
+        .filter_map(|d| d.file_name().to_str().and_then(|s| s.parse::<u32>().ok()))
+        .filter(|p| stat_ppid(*p) == Some(pid))
+        .take(4096)
+        .collect()
 }
 
 /// Соседний процесс (ребёнок одного из parents), который пишет в канал fd0 и подходит под условие.
@@ -678,5 +693,12 @@ mod tests {
         let w = pipe_writer(reader, &fd0, &[sh], |a| installs::base(a) == "sleep").unwrap();
         assert_eq!(w, vec!["sleep".to_string(), "30".to_string()]);
         assert!(pipe_writer(reader, &fd0, &[sh], |a| installs::base(a) == "curl").is_none());
+        // запасной путь для ядер без /proc/PID/task/*/children даёт тех же детей
+        let mut a = children_of(sh);
+        let mut b = children_scan(sh);
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+        assert_eq!(b.len(), 2);
     }
 }
