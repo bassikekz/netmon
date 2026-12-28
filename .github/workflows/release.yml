@@ -44,6 +44,9 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ] && [ -z "$NETMON_UPDATE_PUBKEY" ]; then
             echo "::error::не задана переменная NETMON_UPDATE_PUBKEY — сборка не сможет обновляться"; exit 1
           fi
+          if [ -n "$NETMON_UPDATE_PUBKEY" ] && ! printf '%s' "$NETMON_UPDATE_PUBKEY" | grep -Eqx '[0-9a-fA-F]{64}'; then
+            echo "::error::NETMON_UPDATE_PUBKEY должна быть 64 шестнадцатеричными символами (od -An -tx1 | tr -d ' \\n')"; exit 1
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -80,7 +83,10 @@ jobs:
 
       - name: Проверка версии
         shell: bash
-        run: service-rs/target/release/netmon-svc${{ matrix.ext }} version | tee /dev/stderr | grep -F "$NETMON_VERSION"
+        run: |
+          v=$(service-rs/target/release/netmon-svc${{ matrix.ext }} version)
+          echo "$v"
+          printf '%s\n' "$v" | grep -F "$NETMON_VERSION"
 
       - name: Упаковка
         shell: bash
