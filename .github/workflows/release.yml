@@ -44,8 +44,14 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ] && [ -z "$NETMON_UPDATE_PUBKEY" ]; then
             echo "::error::не задана переменная NETMON_UPDATE_PUBKEY — сборка не сможет обновляться"; exit 1
           fi
-          if [ -n "$NETMON_UPDATE_PUBKEY" ] && ! printf '%s' "$NETMON_UPDATE_PUBKEY" | grep -Eqx '[0-9a-fA-F]{64}'; then
-            echo "::error::NETMON_UPDATE_PUBKEY должна быть 64 шестнадцатеричными символами (od -An -tx1 | tr -d ' \\n')"; exit 1
+          # открытый ключ: убрать пробелы и переводы строк (вывод od без tr), проверить формат
+          k=$(printf '%s' "$NETMON_UPDATE_PUBKEY" | tr -d ' \t\r\n')
+          if [ -n "$k" ]; then
+            if ! printf '%s' "$k" | grep -Eqx '[0-9a-fA-F]{64}'; then
+              echo "::error::NETMON_UPDATE_PUBKEY: нужно 64 шестнадцатеричных символа, а сейчас ${#k} символов, начало «$(printf '%s' "$k" | cut -c1-16)». Получить: openssl pkey -in netmon-sign.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \\n'"
+              exit 1
+            fi
+            echo "NETMON_UPDATE_PUBKEY=$k" >> "$GITHUB_ENV"
           fi
 
       - uses: dtolnay/rust-toolchain@stable
@@ -142,7 +148,8 @@ jobs:
           python3 tools/release/manifest.py dist "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" notes.txt
           umask 077
           printf '%s\n' "$NETMON_SIGN_KEY" > "$RUNNER_TEMP/sign.pem"
-          sh tools/release/sign.sh "$RUNNER_TEMP/sign.pem" dist/latest.json "$NETMON_UPDATE_PUBKEY"
+          pk=$(printf '%s' "$NETMON_UPDATE_PUBKEY" | tr -d ' \t\r\n')
+          sh tools/release/sign.sh "$RUNNER_TEMP/sign.pem" dist/latest.json "$pk"
           rm -f "$RUNNER_TEMP/sign.pem"
           (cd dist && sha256sum * > SHA256SUMS)
 
