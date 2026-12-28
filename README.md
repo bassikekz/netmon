@@ -44,7 +44,6 @@ pip/npm packages, highlighting the ones that are in use right now.
 
 Only built-in kernel and OS interfaces are used — no eBPF compiler, no Python, no bpftrace, no
 third-party agents. Linux is the main platform; Windows is partially supported (see below).
-The old Python prototype is kept in `legacy/python/` for reference only.
 
 ## Installation
 
