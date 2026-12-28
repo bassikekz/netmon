@@ -1,0 +1,11 @@
+[package]
+name = "netmon-i18n"
+version = "0.1.0"
+edition = "2021"
+description = "Переводы netmon: русская строка — ключ, каталоги locales/*.json вшиты в программу"
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Globalization"] }

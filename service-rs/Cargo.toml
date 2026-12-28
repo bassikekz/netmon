@@ -1,0 +1,59 @@
+[package]
+name = "netmon-svc"
+version = "0.1.0"
+edition = "2021"
+description = "netmon: служба наблюдения за сетью и запусками программ"
+
+[features]
+# SQLite встраивается в программу (нужен компилятор C при сборке; на Windows — MSVC)
+default = ["bundled", "tls", "ai"]
+# HTTPS для исходящих запросов (rustls; нужен компилятор C для ring)
+tls = ["ureq/tls", "dep:rustls", "dep:rcgen"]
+# ИИ-разбор через официальный Rust SDK Claude (свой маленький рантайм tokio в потоке задания)
+ai = ["tls", "dep:anthropic", "dep:tokio"]
+bundled = ["rusqlite/bundled"]
+
+[[bin]]
+name = "netmon-svc"
+path = "src/main.rs"
+
+[dependencies]
+netmon-i18n = { path = "../i18n" }
+rusqlite = { version = "0.41.1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+tiny_http = "0.12"
+sha2 = "0.10"
+ed25519-dalek = { version = "3", default-features = false }
+regex = "1"
+getrandom = "0.2"
+glob = "0.3"
+fancy-regex = "0.22.0"
+anthropic = { version = "0.5", optional = true, default-features = false, features = ["rustls-no-provider"] }
+tokio = { version = "1", optional = true, default-features = false, features = ["rt", "time"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+# сертификат сервера сбора (без openssl)
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"], optional = true }
+# gzip: база стран, обмен с другими компьютерами
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# исходящие HTTP(S): списки угроз, уведомления
+ureq = { version = "2", default-features = false, features = ["json"] }
+# расшифровка QUIC Initial (ключ из DCID по RFC 9001) — имя сайта из QUIC
+aes = "0.8"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hmac = "0.12"
+# база уязвимостей Ubuntu (OVAL XML)
+quick-xml = "0.41"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+md-5 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

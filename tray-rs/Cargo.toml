@@ -1,0 +1,27 @@
+[package]
+name = "netmon-tray"
+version = "0.1.0"
+edition = "2021"
+description = "netmon: значок у часов и уведомления с кнопками"
+
+[[bin]]
+name = "netmon-tray"
+path = "src/main.rs"
+
+[dependencies]
+netmon-i18n = { path = "../i18n" }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"] }
+futures-util = { version = "0.3", default-features = false }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Security"] }

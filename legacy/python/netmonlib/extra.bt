@@ -1,0 +1,141 @@
+/*
+ * netmon — дополнительные пробы (отдельный процесс bpftrace: если они не загрузятся,
+ * основные пробы продолжают работать).
+ *   объём трафика по процессам и адресам (без loopback) — раз в 10 с строками
+ *     @tx[pid, hi, lo, port]: байты / @rx[...]
+ *   Z lport raddr rport              — TCP-соединение закрыто
+ *   M pid uid модуль comm            — загрузка модуля ядра
+ *   R pid ppid uid comm              — процесс получил права root (commit_creds, euid 0)
+ *   X pid uid target request comm    — ptrace attach/seize или process_vm_writev в чужой процесс
+ */
+
+BEGIN { printf("READY\n"); }
+
+/* ключ: pid, адрес (две половины по 64 бита: IPv4 — 0 и адрес), порт */
+kprobe:tcp_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  $f = $sk->__sk_common.skc_family;
+  $dp = $sk->__sk_common.skc_dport;
+  $port = (($dp >> 8) | (($dp << 8) & 0xff00));
+  if ($f == 2) {
+    $a = (uint64)$sk->__sk_common.skc_daddr;
+    if (($a & 0xff) != 127) { @tx[pid, (uint64)0, $a, $port] = sum(arg2); }
+  } else {
+    $hi = (uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0] |
+          ((uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1] << 32);
+    $lo = (uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2] |
+          ((uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3] << 32);
+    if (!($hi == 0 && ($lo == 0x0100000000000000 ||
+          (($lo & 0xffffffff) == 0xffff0000 && (($lo >> 32) & 0xff) == 127)))) {
+      @tx[pid, $hi, $lo, $port] = sum(arg2);
+    }
+  }
+}
+
+kprobe:tcp_cleanup_rbuf
+/(int32)arg1 > 0/
+{
+  $sk = (struct sock *)arg0;
+  $f = $sk->__sk_common.skc_family;
+  $dp = $sk->__sk_common.skc_dport;
+  $port = (($dp >> 8) | (($dp << 8) & 0xff00));
+  if ($f == 2) {
+    $a = (uint64)$sk->__sk_common.skc_daddr;
+    if (($a & 0xff) != 127) { @rx[pid, (uint64)0, $a, $port] = sum((int32)arg1); }
+  } else {
+    $hi = (uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0] |
+          ((uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1] << 32);
+    $lo = (uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2] |
+          ((uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3] << 32);
+    if (!($hi == 0 && ($lo == 0x0100000000000000 ||
+          (($lo & 0xffffffff) == 0xffff0000 && (($lo >> 32) & 0xff) == 127)))) {
+      @rx[pid, $hi, $lo, $port] = sum((int32)arg1);
+    }
+  }
+}
+
+kprobe:udp_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  $msg = (struct msghdr *)arg1;
+  $a = (uint64)$sk->__sk_common.skc_daddr;
+  $dp = $sk->__sk_common.skc_dport;
+  if ($msg->msg_name != 0) {
+    $sin = (struct sockaddr_in *)$msg->msg_name;
+    $a = (uint64)$sin->sin_addr.s_addr;
+    $dp = $sin->sin_port;
+  }
+  $port = (($dp >> 8) | (($dp << 8) & 0xff00));
+  if (($a & 0xff) != 127) { @tx[pid, (uint64)0, $a, $port] = sum(arg2); }
+}
+
+kprobe:udpv6_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  $msg = (struct msghdr *)arg1;
+  $hi = (uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0] |
+        ((uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1] << 32);
+  $lo = (uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2] |
+        ((uint64)$sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3] << 32);
+  $dp = $sk->__sk_common.skc_dport;
+  if ($msg->msg_name != 0) {
+    $s6 = (struct sockaddr_in6 *)$msg->msg_name;
+    $hi = (uint64)$s6->sin6_addr.in6_u.u6_addr32[0] |
+          ((uint64)$s6->sin6_addr.in6_u.u6_addr32[1] << 32);
+    $lo = (uint64)$s6->sin6_addr.in6_u.u6_addr32[2] |
+          ((uint64)$s6->sin6_addr.in6_u.u6_addr32[3] << 32);
+    $dp = $s6->sin6_port;
+  }
+  $port = (($dp >> 8) | (($dp << 8) & 0xff00));
+  if (!($hi == 0 && ($lo == 0x0100000000000000 ||
+        (($lo & 0xffffffff) == 0xffff0000 && (($lo >> 32) & 0xff) == 127)))) {
+    @tx[pid, $hi, $lo, $port] = sum(arg2);
+  }
+}
+
+/* закрытие TCP-соединения: для длительности (начало — строка C с тем же портом) */
+tracepoint:sock:inet_sock_set_state
+/args->protocol == 6 && args->newstate == 7 && args->oldstate != 10/
+{
+  $d = ntop(0);
+  if (args->family == 2) { $d = ntop(args->daddr); } else { $d = ntop(args->daddr_v6); }
+  printf("Z\t%d\t%s\t%d\n", args->sport, $d, args->dport);
+}
+
+interval:s:10
+{
+  print(@tx);
+  print(@rx);
+  clear(@tx);
+  clear(@rx);
+  printf("TEND\n");
+}
+
+tracepoint:module:module_load
+{
+  printf("M\t%d\t%d\t%s\t%s\n", pid, uid, str(args->name), comm);
+}
+
+kprobe:commit_creds
+/uid != 0/
+{
+  $c = (struct cred *)arg0;
+  if ($c->euid.val == 0) {
+    printf("R\t%d\t%d\t%d\t%s\n", pid, curtask->real_parent->tgid, uid, comm);
+  }
+}
+
+tracepoint:syscalls:sys_enter_ptrace
+/args->request == 16 || args->request == 0x4206/
+{
+  printf("X\t%d\t%d\t%d\t%d\t%s\n", pid, uid, args->pid, args->request, comm);
+}
+
+tracepoint:syscalls:sys_enter_process_vm_writev
+/args->pid != pid/
+{
+  printf("X\t%d\t%d\t%d\t%d\t%s\n", pid, uid, args->pid, 1, comm);
+}
+
+END { clear(@tx); clear(@rx); }

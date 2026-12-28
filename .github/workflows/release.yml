@@ -1,0 +1,147 @@
+# Сборка netmon для Linux и Windows и выпуск релиза с подписанным манифестом самообновления.
+#
+# Запуск: git tag v0.2.0 && git push origin v0.2.0
+# (кнопка «Run workflow» — только сборка и проверка, без релиза).
+#
+# Нужно один раз в настройках репозитория (Settings → Secrets and variables → Actions):
+#   секрет     NETMON_SIGN_KEY        — закрытый ключ Ed25519 (содержимое netmon-sign.pem)
+#   переменная NETMON_UPDATE_PUBKEY   — открытый ключ (64 hex-символа), вшивается в службу
+# Как сделать ключи: tools/release/sign.sh (в начале файла).
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  NETMON_REPO: ${{ github.repository }}
+  NETMON_UPDATE_PUBKEY: ${{ vars.NETMON_UPDATE_PUBKEY }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 — старее glibc, сборка запускается и на 22.04, и на 24.04+
+          - { os: ubuntu-22.04, plat: linux-x86_64, ext: "" }
+          - { os: windows-latest, plat: windows-x86_64, ext: ".exe" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Версия
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-dev.$GITHUB_RUN_NUMBER"; fi
+          echo "NETMON_VERSION=$v" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ -z "$NETMON_UPDATE_PUBKEY" ]; then
+            echo "::error::не задана переменная NETMON_UPDATE_PUBKEY — сборка не сможет обновляться"; exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            service-rs
+            desktop-gpui
+            tray-rs
+
+      - name: Библиотеки Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libxcb1-dev libx11-xcb-dev libx11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev \
+            libasound2-dev libzstd-dev
+
+      - name: Сборка
+        shell: bash
+        run: |
+          for c in service-rs desktop-gpui tray-rs; do
+            echo "::group::$c"; (cd "$c" && cargo build --release --locked); echo "::endgroup::"
+          done
+
+      - name: Тесты службы и переводов
+        shell: bash
+        run: |
+          (cd service-rs && cargo test --release --locked)
+          (cd i18n && cargo test --release)
+          if [ "$RUNNER_OS" = Linux ]; then
+            for f in i18n/locales/*.json; do python3 tools/i18n/check.py i18n/keys.json "$f" || exit 1; done
+          fi
+
+      - name: Проверка версии
+        shell: bash
+        run: service-rs/target/release/netmon-svc${{ matrix.ext }} version | tee /dev/stderr | grep -F "$NETMON_VERSION"
+
+      - name: Упаковка
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p dist pkg/netmon/bin
+          e="${{ matrix.ext }}"; p="${{ matrix.plat }}"
+          for b in service-rs/target/release/netmon-svc desktop-gpui/target/release/netmon-gpui tray-rs/target/release/netmon-tray; do
+            n=$(basename "$b")
+            gzip -9 -c "$b$e" > "dist/$n-$p$e.gz"            # для самообновления
+          done
+          if [ "$RUNNER_OS" = Linux ]; then
+            cp service-rs/target/release/netmon-svc pkg/netmon/bin/
+            cp desktop-gpui/target/release/netmon-gpui tray-rs/target/release/netmon-tray pkg/netmon/bin/
+            cp install.sh README.md profile_exec.yaml profile_kernel.yaml pkg/netmon/ 2>/dev/null || true
+            [ -f profile_files.yaml ] && cp profile_files.yaml pkg/netmon/ || true
+            tar -C pkg -czf "dist/netmon-$p.tar.gz" netmon     # первая установка: sudo ./install.sh
+          else
+            mkdir -p pkg/win
+            cp service-rs/target/release/netmon-svc.exe desktop-gpui/target/release/netmon-gpui.exe \
+               tray-rs/target/release/netmon-tray.exe README.md pkg/win/
+            (cd pkg/win && 7z a -tzip "../../dist/netmon-$p.zip" . >/dev/null)
+          fi
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.plat }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Манифест и подпись
+        env:
+          NETMON_SIGN_KEY: ${{ secrets.NETMON_SIGN_KEY }}
+        run: |
+          set -eu
+          [ -n "$NETMON_SIGN_KEY" ] || { echo "::error::нет секрета NETMON_SIGN_KEY"; exit 1; }
+          git log -1 --format=%B "$GITHUB_REF_NAME" > notes.txt || true
+          python3 tools/release/manifest.py dist "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" notes.txt
+          umask 077
+          printf '%s\n' "$NETMON_SIGN_KEY" > "$RUNNER_TEMP/sign.pem"
+          sh tools/release/sign.sh "$RUNNER_TEMP/sign.pem" dist/latest.json "$NETMON_UPDATE_PUBKEY"
+          rm -f "$RUNNER_TEMP/sign.pem"
+          (cd dist && sha256sum * > SHA256SUMS)
+
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "netmon $GITHUB_REF_NAME" --notes-file notes.txt --verify-tag

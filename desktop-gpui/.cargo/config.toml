@@ -1,0 +1,3 @@
+[env]
+# fontconfig подгружается при запуске — не нужен пакет libfontconfig-dev
+RUST_FONTCONFIG_DLOPEN = "1"
