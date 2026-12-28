@@ -225,7 +225,8 @@ mod tests {
         let b = Base::owned(&d).unwrap();
         let mut w = Walk { base: &b, budget: 2 };
         let mut few = Vec::new();
-        scan_files(&mut w, &d.join(".lmstudio/models"), "lmstudio", &mut few);
+        // путь — от Base: в Windows корень канонический (\\?\C:\…, длинные имена вместо RUNNER~1)
+        scan_files(&mut w, &b.join(&[".lmstudio", "models"]), "lmstudio", &mut few);
         assert!(few.is_empty() && w.budget == 0);
         let _ = std::fs::remove_dir_all(&root);
     }
